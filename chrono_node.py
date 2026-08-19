@@ -139,15 +139,43 @@ def _find_lora_info(prompt: dict) -> list:
 
 
 def _find_clip_texts(prompt: dict) -> dict:
-    """Find all CLIPTextEncode nodes and extract their text."""
+    """
+    Find all CLIPTextEncode* nodes and extract their final text.
+
+    Supports:
+    - CLIPTextEncode
+    - CLIPTextEncodeFlux
+    - CLIPTextEncodeSD3
+    - CLIPTextEncodeHunyuan
+    - future CLIPTextEncode variants
+    """
+
     texts = {}
+
     for nid, node in prompt.items():
-        if node.get("class_type") == "CLIPTextEncode":
-            text = node.get("inputs", {}).get("text", "")
-            if isinstance(text, str):
-                texts[nid] = text
-            elif isinstance(text, list):
-                texts[nid] = _follow_text_link(text, prompt)
+
+        class_type = str(node.get("class_type", ""))
+
+        if not class_type.startswith("CLIPTextEncode"):
+            continue
+
+        inputs = node.get("inputs", {})
+
+        for key in ("text", "text_g", "text_l"):
+
+            if key not in inputs:
+                continue
+
+            value = inputs[key]
+
+            if isinstance(value, str):
+                texts[str(nid)] = value
+                break
+
+            if isinstance(value, list):
+                texts[str(nid)] = _follow_text_link(value, prompt)
+                break
+
     return texts
 
 
@@ -170,30 +198,54 @@ def _follow_text_link(link, prompt, depth=0) -> str:
 
 
 def _trace_to_clip_text(start_nid: str, prompt: dict, clip_texts: dict) -> str:
-    """BFS from a node backwards to find CLIPTextEncode text."""
-    if start_nid in clip_texts:
-        return clip_texts[start_nid]
+    """
+    Walk backwards through conditioning graph.
+
+    Rules:
+    - ConditioningZeroOut => empty prompt
+    - CLIPTextEncode* => use encoded text
+    """
 
     visited = set()
-    queue = deque([start_nid])
+    queue = deque([str(start_nid)])
 
     while queue:
+
         nid = queue.popleft()
+
         if nid in visited:
             continue
+
         visited.add(nid)
 
-        if nid in clip_texts:
-            return clip_texts[nid]
-
         node = prompt.get(nid, {})
-        for val in node.get("inputs", {}).values():
-            if isinstance(val, list) and len(val) >= 1:
-                next_nid = str(val[0])
-                if next_nid not in visited:
-                    queue.append(next_nid)
 
-        if len(visited) > 50:
+        class_type = str(node.get("class_type", ""))
+
+        # -------------------------------------------------
+        # ConditioningZeroOut means intentionally empty prompt
+        # -------------------------------------------------
+
+        if class_type == "ConditioningZeroOut":
+            return ""
+
+        # -------------------------------------------------
+        # Any CLIPTextEncode* node is a terminal text source
+        # -------------------------------------------------
+
+        if class_type.startswith("CLIPTextEncode"):
+            return clip_texts.get(nid, "")
+
+        # -------------------------------------------------
+        # Continue traversal
+        # -------------------------------------------------
+
+        for value in node.get("inputs", {}).values():
+
+            if isinstance(value, list) and len(value) >= 1:
+                queue.append(str(value[0]))
+
+        if len(visited) > 100:
             break
 
     return ""
@@ -420,7 +472,10 @@ class ChronoSaveForCivit:
         modelhash = get_sha256(ckpt_path)[:10] if ckpt_path else ""
 
         # Extract loras/embeddings from prompt text (<lora:name:weight> format)
-        extractor = PromptMetadataExtractor([positive, negative])
+        extractor = PromptMetadataExtractor(
+            positive_prompt=str(positive) if positive is not None else None,
+            negative_prompt=str(negative) if negative is not None else None
+        )
         embeddings = extractor.get_embeddings()
         prompt_loras = extractor.get_loras()
 
