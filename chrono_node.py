@@ -300,11 +300,9 @@ def _extract_from_workflow(prompt: dict) -> dict:
 
     positive, negative = _find_prompts(prompt)
 
-    # Pick the best width/height — prefer larger values (actual generation size)
-    all_widths = _all_direct(prompt, WIDTH_FIELDS)
-    all_heights = _all_direct(prompt, HEIGHT_FIELDS)
-    width = max((v for _, v in all_widths), default=512) if all_widths else 512
-    height = max((v for _, v in all_heights), default=512) if all_heights else 512
+    # Workflow size is only a fallback.
+    # Real size is taken from IMAGE tensor in save_images().
+    width, height = _find_workflow_size(prompt)
 
     return {
         "positive": positive,
@@ -321,6 +319,96 @@ def _extract_from_workflow(prompt: dict) -> dict:
         "denoise": _first_direct(prompt, DENOISE_FIELDS, 1.0),
     }
 
+
+def _find_workflow_size(prompt: dict) -> tuple:
+    """
+    Find image size from workflow as fallback.
+    Priority:
+    - EmptyLatentImage-like nodes
+    - Other nodes with width/height fields
+    - fallback 512x512
+    """
+
+    if not prompt:
+        return 512, 512
+
+    priority_types = (
+        "EmptyLatentImage",
+        "EmptySD3LatentImage",
+        "EmptyFluxLatentImage",
+        "EmptyHunyuanLatentImage",
+        "EmptyMochiLatentImage",
+    )
+
+    width_fields = (
+        "width",
+        "empty_latent_width",
+        "latent_width",
+        "pixels_width",
+        "image_width",
+        "target_width",
+    )
+
+    height_fields = (
+        "height",
+        "empty_latent_height",
+        "latent_height",
+        "pixels_height",
+        "image_height",
+        "target_height",
+    )
+
+    candidates = []
+
+    for nid, node in prompt.items():
+
+        inputs = node.get("inputs", {})
+        class_type = str(node.get("class_type", ""))
+
+        width = None
+        height = None
+
+        for field in width_fields:
+            if field in inputs and _is_direct_value(inputs[field]):
+                try:
+                    width = int(inputs[field])
+                except Exception:
+                    pass
+
+        for field in height_fields:
+            if field in inputs and _is_direct_value(inputs[field]):
+                try:
+                    height = int(inputs[field])
+                except Exception:
+                    pass
+
+        if width and height:
+            priority = (
+                100
+                if class_type in priority_types
+                else 0
+            )
+
+            candidates.append(
+                (
+                    priority,
+                    width,
+                    height,
+                    class_type,
+                )
+            )
+
+    if not candidates:
+        return 512, 512
+
+    candidates.sort(
+        key=lambda x: x[0],
+        reverse=True
+    )
+
+    _, width, height, _ = candidates[0]
+
+    return width, height
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -452,7 +540,35 @@ class ChronoSaveForCivit:
         # --- Auto-extract metadata from workflow ---
         wf = _extract_from_workflow(prompt or {})
 
-        positive = positive_override.strip() if positive_override.strip() else wf["positive"]
+        # ------------------------------------------------------------------
+        # Image size detection
+        #
+        # Priority:
+        # 1. Actual IMAGE tensor from ComfyUI
+        # 2. Workflow latent/image nodes
+        # 3. 512x512 fallback
+        # ------------------------------------------------------------------
+
+        width = wf["width"]
+        height = wf["height"]
+
+        try:
+            # ComfyUI IMAGE tensor format:
+            # [batch, height, width, channels]
+
+            height = int(images.shape[1])
+            width = int(images.shape[2])
+
+        except Exception:
+            pass
+
+
+        positive = (
+            positive_override.strip()
+            if positive_override.strip()
+            else wf["positive"]
+        )
+
         negative = wf["negative"]
         modelname = wf["modelname"]
         seed = wf["seed"]
@@ -460,8 +576,11 @@ class ChronoSaveForCivit:
         cfg = wf["cfg"]
         sampler_name = wf["sampler_name"]
         scheduler_name = wf["scheduler_name"]
-        width = wf["width"]
-        height = wf["height"]
+        
+#       print(
+#           f"SIZE SOURCE: tensor={images.shape if images is not None else None}, "
+#           f"final={width}x{height}"
+#       )
 
         # --- Resolve strftime in folder and filename ---
         resolved_folder = _resolve_strftime(folder).strip().rstrip("/")

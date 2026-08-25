@@ -118,7 +118,7 @@ def save_image(
 
     # 3. Проверяем, что prompt — словарь
     if not isinstance(prompt, dict):
-        print("ComfyUI-Image-Saver: Warning: prompt is not a dict. Resetting.")
+        print("Chrono-Image-Save: Warning: prompt is not a dict. Resetting.")
         prompt = {"positive": "", "negative": ""}
 
     # 4. Удаляем объекты узлов из prompt
@@ -150,7 +150,7 @@ def save_image(
                 try:
                     metadata.add_text(str(k), str(v))
                 except Exception as e:
-                    print(f"ComfyUI-Image-Saver: Warning: Could not add metadata key={k}: {e}")
+                    print(f"Chrono-Image-Save: Warning: Could not add metadata key={k}: {e}")
 
         # Сохраняем prompt и negative_prompt как JSON
         if prompt.get("positive"):
@@ -197,7 +197,7 @@ def save_image(
 
         exif_bytes = piexif.dump(exif_dict)
         if len(exif_bytes) > MAX_EXIF_SIZE:
-            print("ComfyUI-Image-Saver: Warning: EXIF too large. Skipping EXIF insertion.")
+            print("Chrono-Image-Save: Warning: EXIF too large. Skipping EXIF insertion.")
             return
         if exif_bytes:
             piexif.insert(exif_bytes, filepath)
